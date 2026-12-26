@@ -157,4 +157,13 @@ func runModelsAndFormattingTests() async throws {
     try expectEqual(decoded.aliases, [])
     try expectEqual(decoded.capabilities?.functionCalling, true)
     try expectEqual(decoded.contextLength, 32768)
+    try expectEqual(decoded.isPeer, false, "local model isPeer == false")
+
+    // Remote peer model decoding & grouping (v2.0.1)
+    let peerJSON = #"{"id":"m1-air/lfm3-vl-2b","name":"LFM3-VL 2B","state":"","peerID":"m1-air","capabilities":{"vision":true},"context_length":16384}"#
+    let peerModel = try JSONDecoder().decode(ModelInfo.self, from: Data(peerJSON.utf8))
+    try expectEqual(peerModel.peerID, "m1-air")
+    try expectEqual(peerModel.isPeer, true, "remote peer detected")
+    try expectEqual(peerModel.section, .peer, "peer models group into .peer section")
+    try expectEqual(peerModel.capabilityBadges, ["m1-air", "Vision", "16K"], "peer badge leads capability pills")
 }

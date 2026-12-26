@@ -91,6 +91,7 @@ public final class SwitcherStore {
 
     public func canLoadModel(_ id: String) -> Bool {
         guard canMutateModels else { return false }
+        if let model = models.first(where: { $0.id == id }), model.isPeer { return false }
         if pauseState.models[id] == true { return false }
         if activeModel?.id == id && activeModel?.state == .ready { return false }
         return true

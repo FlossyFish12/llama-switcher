@@ -77,14 +77,14 @@ private struct ModelRowView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(model.displayName)
                     .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
-                    .foregroundStyle(isActive || canClickLoad ? .primary : .secondary)
+                    .foregroundStyle(isActive || canClickLoad || model.isPeer ? .primary : .secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 if !model.capabilityBadges.isEmpty || !model.aliases.isEmpty {
                     HStack(spacing: 4) {
                         ForEach(model.capabilityBadges, id: \.self) { badge in
-                            CapabilityPill(label: badge)
+                            CapabilityPill(label: badge, isPeerBadge: model.isPeer && badge == model.peerID)
                         }
                         if let firstAlias = model.aliases.first {
                             Text(firstAlias)
@@ -111,7 +111,16 @@ private struct ModelRowView: View {
                 .help("Copy model ID (\(model.id))")
             }
 
-            if isActive {
+            if model.isPeer {
+                if isHovered {
+                    Text("Copy ID")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.teal)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.teal.opacity(0.12), in: Capsule())
+                }
+            } else if isActive {
                 Button("Unload") {
                     store.unloadModel(model.id)
                 }
@@ -155,23 +164,27 @@ private struct ModelRowView: View {
             }
         }
         .onTapGesture {
-            if canClickLoad {
+            if model.isPeer {
+                copyToPasteboard(model.id, label: "Copied \(model.id)")
+            } else if canClickLoad {
                 store.loadModel(model.id)
             }
         }
         .contextMenu {
-            if isActive {
-                Button("Unload \(model.displayName)") {
-                    store.unloadModel(model.id)
+            if !model.isPeer {
+                if isActive {
+                    Button("Unload \(model.displayName)") {
+                        store.unloadModel(model.id)
+                    }
+                    .disabled(!store.canUnloadModels)
+                } else {
+                    Button("Load \(model.displayName)") {
+                        store.loadModel(model.id)
+                    }
+                    .disabled(!canClickLoad)
                 }
-                .disabled(!store.canUnloadModels)
-            } else {
-                Button("Load \(model.displayName)") {
-                    store.loadModel(model.id)
-                }
-                .disabled(!canClickLoad)
+                Divider()
             }
-            Divider()
             Button("Copy Model ID (\(model.id))") {
                 copyToPasteboard(model.id, label: "Copied \(model.id)")
             }
@@ -190,7 +203,11 @@ private struct ModelRowView: View {
 
     @ViewBuilder
     private var statusGlyph: some View {
-        if isStarting || isStopping {
+        if model.isPeer {
+            Image(systemName: "network")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.teal)
+        } else if isStarting || isStopping {
             ProgressView()
                 .controlSize(.mini)
                 .scaleEffect(0.65)
@@ -209,7 +226,7 @@ private struct ModelRowView: View {
         if isActive {
             return Color.green.opacity(isHovered ? 0.14 : 0.09)
         }
-        if isHovered && canClickLoad {
+        if isHovered && (canClickLoad || model.isPeer) {
             return Color.primary.opacity(0.07)
         }
         return Color.clear
@@ -233,6 +250,7 @@ private struct ModelRowView: View {
 
 private struct CapabilityPill: View {
     let label: String
+    var isPeerBadge: Bool = false
 
     var body: some View {
         Text(label)
@@ -244,6 +262,7 @@ private struct CapabilityPill: View {
     }
 
     private var foreground: Color {
+        if isPeerBadge { return .teal }
         switch label {
         case "Vision": return .blue
         case "Tools": return .purple
@@ -252,6 +271,7 @@ private struct CapabilityPill: View {
     }
 
     private var background: Color {
+        if isPeerBadge { return Color.teal.opacity(0.14) }
         switch label {
         case "Vision": return Color.blue.opacity(0.12)
         case "Tools": return Color.purple.opacity(0.12)

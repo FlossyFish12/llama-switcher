@@ -83,6 +83,16 @@ DEFAULT_MODELS = [
         "unlisted": False,
         "peerID": "",
     },
+    {
+        "id": "m1-air/lfm3-vl-2b",
+        "name": "LFM3-VL 2B",
+        "description": "Fast remote vision model on M1 Air",
+        "state": "",
+        "unlisted": False,
+        "peerID": "m1-air",
+        "capabilities": {"vision": True},
+        "context_length": 16384,
+    },
 ]
 
 

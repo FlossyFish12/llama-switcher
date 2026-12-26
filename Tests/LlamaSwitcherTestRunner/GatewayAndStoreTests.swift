@@ -215,9 +215,11 @@ func runSwitcherStoreTests() async throws {
     try await waitUntil("initial connected state") {
         store.connectionState == .connected && !store.models.isEmpty
     }
-    try expectEqual(store.groupedModels.map(\.section), [.chat, .vision, .embeddings], "three sections")
+    try expectEqual(store.groupedModels.map(\.section), [.chat, .vision, .embeddings, .peer], "four sections including remote peers")
     let visibleIDs = store.groupedModels.flatMap(\.models).map(\.id)
     try expect(!visibleIDs.contains("hidden-model"), "unlisted model filtered out")
+    try expect(visibleIDs.contains("m1-air/lfm3-vl-2b"), "remote peer included in groupedModels")
+    try expect(!store.canLoadModel("m1-air/lfm3-vl-2b"), "remote peer cannot be loaded via local /upstream/ endpoint")
     try expectEqual(store.menuBarStatus, .idle, "initial status is idle")
 
     store.setPopoverVisible(true)

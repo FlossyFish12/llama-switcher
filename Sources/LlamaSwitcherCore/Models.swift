@@ -4,6 +4,7 @@ public enum ModelSection: String, CaseIterable, Sendable {
     case chat = "Chat"
     case vision = "Chat with vision"
     case embeddings = "Embeddings"
+    case peer = "Remote peers"
 }
 
 public enum ModelRunState: String, Codable, Equatable, Sendable {
@@ -45,6 +46,7 @@ public struct ModelInfo: Identifiable, Codable, Equatable, Sendable {
     public let description: String?
     public let state: ModelRunState
     public let unlisted: Bool
+    public let peerID: String
     public let aliases: [String]
     public let capabilities: ModelCapabilities?
     public let contextLength: Int?
@@ -55,6 +57,7 @@ public struct ModelInfo: Identifiable, Codable, Equatable, Sendable {
         case description
         case state
         case unlisted
+        case peerID
         case aliases
         case capabilities
         case contextLength = "context_length"
@@ -66,6 +69,7 @@ public struct ModelInfo: Identifiable, Codable, Equatable, Sendable {
         description: String? = nil,
         state: ModelRunState = .stopped,
         unlisted: Bool = false,
+        peerID: String = "",
         aliases: [String] = [],
         capabilities: ModelCapabilities? = nil,
         contextLength: Int? = nil
@@ -75,6 +79,7 @@ public struct ModelInfo: Identifiable, Codable, Equatable, Sendable {
         self.description = description
         self.state = state
         self.unlisted = unlisted
+        self.peerID = peerID
         self.aliases = aliases
         self.capabilities = capabilities
         self.contextLength = contextLength
@@ -87,9 +92,14 @@ public struct ModelInfo: Identifiable, Codable, Equatable, Sendable {
         description = try container.decodeIfPresent(String.self, forKey: .description)
         state = try container.decodeIfPresent(ModelRunState.self, forKey: .state) ?? .stopped
         unlisted = try container.decodeIfPresent(Bool.self, forKey: .unlisted) ?? false
+        peerID = try container.decodeIfPresent(String.self, forKey: .peerID) ?? ""
         aliases = try container.decodeIfPresent([String].self, forKey: .aliases) ?? []
         capabilities = try container.decodeIfPresent(ModelCapabilities.self, forKey: .capabilities)
         contextLength = try container.decodeIfPresent(Int.self, forKey: .contextLength)
+    }
+
+    public var isPeer: Bool {
+        !peerID.isEmpty
     }
 
     public var displayName: String {
@@ -104,6 +114,7 @@ public struct ModelInfo: Identifiable, Codable, Equatable, Sendable {
     }
 
     public var section: ModelSection {
+        if isPeer { return .peer }
         if capabilities?.embeddings == true { return .embeddings }
         if capabilities?.vision == true { return .vision }
         return .chat
@@ -115,6 +126,7 @@ public struct ModelInfo: Identifiable, Codable, Equatable, Sendable {
 
     public var capabilityBadges: [String] {
         var badges: [String] = []
+        if isPeer { badges.append(peerID) }
         if capabilities?.vision == true { badges.append("Vision") }
         if capabilities?.functionCalling == true { badges.append("Tools") }
         if let ctx = contextBadge { badges.append(ctx) }
