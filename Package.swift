@@ -7,12 +7,18 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
-        .library(name: "LlamaSwitcherCore", targets: ["LlamaSwitcherCore"])
+        .library(name: "LlamaSwitcherCore", targets: ["LlamaSwitcherCore"]),
+        .executable(name: "LlamaSwitcher", targets: ["LlamaSwitcher"])
     ],
     targets: [
         .target(
             name: "LlamaSwitcherCore",
             path: "Sources/LlamaSwitcherCore"
+        ),
+        .executableTarget(
+            name: "LlamaSwitcher",
+            dependencies: ["LlamaSwitcherCore"],
+            path: "Sources/LlamaSwitcher"
         ),
         .executableTarget(
             name: "LlamaSwitcherTestRunner",
