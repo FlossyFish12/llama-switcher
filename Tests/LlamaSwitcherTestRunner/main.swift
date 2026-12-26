@@ -40,7 +40,8 @@ struct RunnerMain {
         let suites: [TestSuite] = [
             TestSuite(name: "ModelsAndFormattingTests", run: runModelsAndFormattingTests),
             TestSuite(name: "SSEParserTests", run: runSSEParserTests),
-            TestSuite(name: "GatewayClientTests", run: runGatewayClientTests)
+            TestSuite(name: "GatewayClientTests", run: runGatewayClientTests),
+            TestSuite(name: "SwitcherStoreTests", run: runSwitcherStoreTests)
         ]
 
         var passed = 0
