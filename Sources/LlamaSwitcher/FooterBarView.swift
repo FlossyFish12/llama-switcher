@@ -31,7 +31,7 @@ struct FooterBarView: View {
                     footerAction(
                         icon: "eject",
                         label: "Unload",
-                        disabled: store.pendingOperation != nil,
+                        disabled: !store.canUnloadModels,
                         action: { store.unloadActive() }
                     )
                 }

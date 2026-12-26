@@ -123,11 +123,11 @@ struct StatusCardView: View {
         case .offline:
             return "Gateway Offline"
         case .connected:
+            if let op = store.pendingOperation {
+                return op.statusTitle
+            }
             if store.pauseState.paused {
                 return "Inference Paused"
-            }
-            if let op = store.pendingOperation {
-                return "\(op)…"
             }
             if let active = store.activeModel {
                 return active.displayName
@@ -143,6 +143,9 @@ struct StatusCardView: View {
         case .offline(let reason):
             return reason
         case .connected:
+            if let op = store.pendingOperation {
+                return op.statusSubtitle
+            }
             if store.pauseState.paused {
                 return "Local models unloaded & locked"
             }
@@ -212,35 +215,37 @@ private struct InflightRowView: View {
     let onCancel: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "bolt.horizontal.fill")
-                .font(.system(size: 10))
-                .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(modelLabel)
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                Text(elapsedText)
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(.secondary)
+        TimelineView(.periodic(from: .now, by: 0.5)) { context in
+            HStack(spacing: 8) {
+                Image(systemName: "bolt.horizontal.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(modelLabel)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                    Text(elapsedText(at: context.date))
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 6)
+                Button("Cancel", action: onCancel)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.red.opacity(0.12), in: Capsule())
+                    .buttonStyle(.plain)
+                    .help("Cancel in-flight request \(request.id)")
             }
-            Spacer(minLength: 6)
-            Button("Cancel", action: onCancel)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.red)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.red.opacity(0.12), in: Capsule())
-                .buttonStyle(.plain)
-                .help("Cancel in-flight request \(request.id)")
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
-    private var elapsedText: String {
-        let secs = max(0, Double(request.elapsedMs) / 1000.0)
+    private func elapsedText(at now: Date) -> String {
+        let secs = Formatters.liveElapsedSeconds(for: request, now: now)
         if request.reqPath.isEmpty {
             return String(format: "%.1fs elapsed", secs)
         }

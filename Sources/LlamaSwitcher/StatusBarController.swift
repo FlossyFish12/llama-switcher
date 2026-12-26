@@ -10,7 +10,9 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
     private let statusItem: NSStatusItem
     private let popover: NSPopover
     private var globalClickMonitor: Any?
+    private var localClickMonitor: Any?
     private var localKeyMonitor: Any?
+    private var resignActiveObserver: NSObjectProtocol?
     private var observationTask: Task<Void, Never>?
 
     init(store: SwitcherStore) {
@@ -36,7 +38,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
     }
 
     private func configurePopover() {
-        popover.behavior = .transient
+        popover.behavior = .applicationDefined
         popover.animates = true
         popover.delegate = self
 
@@ -121,9 +123,10 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
     }
 
     private func togglePopover(_ sender: NSStatusBarButton) {
-        if popover.isShown {
+        switch PopoverTogglePolicy.actionOnStatusButtonLeftClick(isPopoverShown: popover.isShown) {
+        case .close:
             popover.performClose(sender)
-        } else {
+        case .open:
             NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
@@ -144,7 +147,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
 
         let unloadItem = menu.addItem(withTitle: "Unload Active Model", action: #selector(menuUnloadActive), keyEquivalent: "")
         unloadItem.target = self
-        unloadItem.isEnabled = !store.loadedModels.isEmpty && store.pendingOperation == nil
+        unloadItem.isEnabled = store.canUnloadModels
 
         menu.addItem(.separator())
 
@@ -186,12 +189,38 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
                 self.popover.performClose(nil)
             }
         }
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, self.popover.isShown else { return event }
+            let eventWindow = event.window
+            let popoverWindow = self.popover.contentViewController?.view.window
+            let statusWindow = self.statusItem.button?.window
+            let isInsidePopover = eventWindow != nil && eventWindow === popoverWindow
+            let isInsideStatus = eventWindow != nil && eventWindow === statusWindow
+            if PopoverTogglePolicy.shouldDismissOnLocalMouseDown(
+                isPopoverShown: self.popover.isShown,
+                isInsidePopover: isInsidePopover,
+                isInsideStatusButton: isInsideStatus
+            ) {
+                self.popover.performClose(nil)
+            }
+            return event
+        }
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53, let self, self.popover.isShown {
                 self.popover.performClose(nil)
                 return nil
             }
             return event
+        }
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: NSApp,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.popover.isShown else { return }
+                self.popover.performClose(nil)
+            }
         }
     }
 
@@ -200,9 +229,17 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
             NSEvent.removeMonitor(globalClickMonitor)
             self.globalClickMonitor = nil
         }
+        if let localClickMonitor {
+            NSEvent.removeMonitor(localClickMonitor)
+            self.localClickMonitor = nil
+        }
         if let localKeyMonitor {
             NSEvent.removeMonitor(localKeyMonitor)
             self.localKeyMonitor = nil
+        }
+        if let resignActiveObserver {
+            NotificationCenter.default.removeObserver(resignActiveObserver)
+            self.resignActiveObserver = nil
         }
     }
 

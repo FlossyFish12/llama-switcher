@@ -142,11 +142,35 @@ func runGatewayClientTests() async throws {
         try expectEqual(err, .offline, "connection refused maps to .offline")
     }
 
-    // 6. DarwinProcessMemoryReader runs safely
-    let rss = DarwinProcessMemoryReader().llamaServerRSSBytes()
-    if let rss {
-        try expect(rss > 0, "positive RSS when llama-server running")
+    // 6. DarwinProcessMemoryReader finds current process RSS (Critical #2: proc_listallpids PID count math)
+    let currentExec = (CommandLine.arguments[0] as NSString).lastPathComponent
+    let selfRSS = DarwinProcessMemoryReader(processName: currentExec).llamaServerRSSBytes()
+    try expect(selfRSS != nil && (selfRSS ?? 0) > 0, "DarwinProcessMemoryReader must find current process '\(currentExec)' across full PID table, got \(String(describing: selfRSS))")
+
+    // 7. Per-model pause 503 maps to .modelPaused, NOT global .paused (Important #1)
+    do {
+        try await client.loadModel("model-paused-test")
+        throw TestFailure(message: "expected .modelPaused on model inference is paused 503")
+    } catch let err as GatewayError {
+        try expectEqual(err, .modelPaused, "503 model inference is paused maps to .modelPaused")
     }
+
+    // 8. Cancelled request throws CancellationError, NOT GatewayError.invalidResponse("cancelled") (Important #5)
+    try await harness.post("__test/load_delay", body: ["seconds": 2.0])
+    let cancelTask = Task {
+        try await client.loadModel("qwen4-cloudroom")
+    }
+    try await Task.sleep(for: .milliseconds(80))
+    cancelTask.cancel()
+    do {
+        try await cancelTask.value
+        throw TestFailure(message: "expected CancellationError")
+    } catch is CancellationError {
+        // Expected
+    } catch {
+        throw TestFailure(message: "expected CancellationError on Task.cancel, got \(error)")
+    }
+    try await harness.post("__test/load_delay", body: ["seconds": 0.0])
 }
 
 private struct StubMemoryReader: ProcessMemoryReading {
@@ -263,21 +287,74 @@ func runSwitcherStoreTests() async throws {
     }
     try expect(store.canMutateModels, "model mutations re-enabled after resume")
 
-    // 7. SSE drop clears stale inflight and reconnects cleanly without duplicate streams (Review Focus #1)
+    // 7. SSE drop transitions to .offline, clears stale inflight, disables Unload, and reconnects without duplicate streams (Review Focus #1 & Important #3, #6)
+    store.loadModel("qwen4-35b-a3b")
+    try await waitUntil("qwen4-35b-a3b ready before drop") {
+        store.activeModel?.id == "qwen4-35b-a3b" && store.pendingOperation == nil
+    }
+    try expect(store.canUnloadModels, "canUnloadModels true when connected and loaded")
     try await harness.post("__test/inflight/start", body: ["id": "91", "model": "qwen4-35b-a3b"])
     try await waitUntil("inflight before drop") { store.inflight.count == 1 }
     let sseCountBefore = (try await harness.counters())["sse_connections"] ?? 0
-    try await harness.post("__test/drop_sse")
-    try await waitUntil("reconnected after SSE drop") {
+    try await harness.post("__test/sse_block", body: ["blocked": true])
+    try await waitUntil("offline & inflight cleared on SSE drop") {
+        !store.connectionState.isConnected && store.inflight.isEmpty
+    }
+    try expect(!store.canUnloadModels, "canUnloadModels false while offline even if loadedModels non-empty")
+    try await harness.post("__test/sse_block", body: ["blocked": false])
+    try await waitUntil("reconnected after SSE unblock") {
         store.connectionState == .connected
     }
     try await Task.sleep(for: .milliseconds(150))
     let countersAfterDrop = try await harness.counters()
     try expect((countersAfterDrop["sse_connections"] ?? 0) > sseCountBefore, "reconnected to SSE")
     try expectEqual(countersAfterDrop["active_sse"], 1, "exactly one active SSE stream (no duplicates)")
-    // Clean up inflight 91 on server
+    // Clean up inflight 91 and unload model on server
     try await client.cancelInflight("91")
     try await waitUntil("inflight 91 cleared") { store.inflight.isEmpty }
+    store.unloadModel("qwen4-35b-a3b")
+    try await waitUntil("unloaded before next checks") {
+        store.activeModel == nil && store.pendingOperation == nil
+    }
+
+    // 7b. Per-model pause & racing 503 tests through SwitcherStore (Important #1 & #6)
+    try await harness.post("__test/model_pause", body: ["models": ["qwen4-cloudroom": true]])
+    try await waitUntil("per-model pause received via SSE") {
+        store.pauseState.models["qwen4-cloudroom"] == true
+    }
+    try expect(!store.pauseState.paused, "per-model pause leaves global paused == false")
+    try expect(!store.canLoadModel("qwen4-cloudroom"), "paused model row disabled")
+    try expect(store.canLoadModel("qwen4-35b-a3b"), "unpaused model row remains enabled")
+
+    store.loadModel("model-paused-test")
+    try await waitUntil("model-paused-test 503 error surfaced") {
+        store.errorMessage != nil && store.pendingOperation == nil
+    }
+    try expect(!store.pauseState.paused, "per-model 503 does NOT flip global pauseState.paused to true")
+    store.dismissError()
+
+    // Global racing 503 ("all inference is paused") surfaces friendly message & syncs global pause
+    store.loadModel("paused-test")
+    try await waitUntil("global paused-test 503 error surfaced") {
+        store.errorMessage == "Inference paused in llama-swap" && store.pendingOperation == nil
+    }
+    try expect(store.pauseState.paused, "global paused 503 syncs global pauseState.paused")
+    try await harness.post("__test/model_pause", body: ["models": [:]])
+    try await client.resumeInference()
+    try await waitUntil("pause cleared after test") { !store.pauseState.paused }
+    store.dismissError()
+
+    // 7c. Typed PendingOperation shows accurate unloading state & tooltip (Important #2)
+    store.loadModel("qwen4-35b-a3b")
+    try await waitUntil("ready before unload verb test") {
+        store.activeModel?.id == "qwen4-35b-a3b" && store.pendingOperation == nil
+    }
+    store.unloadModel("qwen4-35b-a3b")
+    try expectEqual(store.pendingOperation, .unloading("Qwen4"), "typed pendingOperation for unload")
+    try expectEqual(store.menuBarPresentation.tooltip, "Unloading Qwen4…", "unload tooltip uses Unloading verb")
+    try await waitUntil("unloaded cleanly") {
+        store.activeModel == nil && store.pendingOperation == nil
+    }
 
     // 8. Performance disabled handled cleanly (Review Focus #4)
     try await harness.post("__test/perf_disabled", body: ["disabled": true])

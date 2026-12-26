@@ -75,6 +75,14 @@ DEFAULT_MODELS = [
         "unlisted": False,
         "peerID": "",
     },
+    {
+        "id": "model-paused-test",
+        "name": "Model Paused Test",
+        "description": "",
+        "state": "stopped",
+        "unlisted": False,
+        "peerID": "",
+    },
 ]
 
 
@@ -83,6 +91,8 @@ class State:
         self.lock = threading.Lock()
         self.models = [dict(m) for m in DEFAULT_MODELS]
         self.paused = False
+        self.paused_models = {}
+        self.sse_blocked = False
         self.inflight = {}
         self.activities = [
             {
@@ -177,6 +187,11 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path == "/api/events":
+            with STATE.lock:
+                blocked = STATE.sse_blocked
+            if blocked:
+                self._send_json({"error": "restarting"}, status=503)
+                return
             self._serve_sse()
             return
 
@@ -254,10 +269,14 @@ class Handler(BaseHTTPRequestHandler):
             with STATE.lock:
                 delay = STATE.load_delay_sec
                 is_paused = STATE.paused
+                is_model_paused = bool(STATE.paused_models.get(model_id))
             if delay > 0:
                 time.sleep(delay)
             if is_paused or model_id == "paused-test":
                 self._send_json({"message": "all inference is paused"}, status=503)
+                return
+            if is_model_paused or model_id == "model-paused-test":
+                self._send_json({"message": "model inference is paused"}, status=503)
                 return
             if model_id == "bad-health-test":
                 self._send_json({"status": "loading"}, status=200)
@@ -406,6 +425,26 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"dropped": True})
             return
 
+        if path == "/__test/sse_block":
+            body = self._read_json()
+            with STATE.lock:
+                STATE.sse_blocked = bool(body.get("blocked", True))
+            if STATE.sse_blocked:
+                STATE.drop_all_sse()
+            self._send_json({"blocked": STATE.sse_blocked})
+            return
+
+        if path == "/__test/model_pause":
+            body = self._read_json()
+            with STATE.lock:
+                STATE.paused_models = dict(body.get("models", {}))
+                STATE.broadcast_locked(
+                    "pauseChanged",
+                    {"paused": STATE.paused, "models": STATE.paused_models},
+                )
+            self._send_json({"models": STATE.paused_models})
+            return
+
         if path == "/__test/reset":
             STATE.reset()
             self._send_json({"reset": True})
@@ -421,7 +460,10 @@ class Handler(BaseHTTPRequestHandler):
             STATE.subscribers.append(q)
             initial = [
                 STATE._frame("modelStatus", STATE.models),
-                STATE._frame("pauseChanged", {"paused": STATE.paused, "models": {}}),
+                STATE._frame(
+                    "pauseChanged",
+                    {"paused": STATE.paused, "models": STATE.paused_models},
+                ),
                 STATE._frame(
                     "inflight",
                     {

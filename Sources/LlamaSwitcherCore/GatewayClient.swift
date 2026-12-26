@@ -3,6 +3,7 @@ import Foundation
 public enum GatewayError: Error, LocalizedError, Equatable, Sendable {
     case offline
     case paused
+    case modelPaused
     case timedOut
     case httpStatus(Int, String?)
     case invalidResponse(String)
@@ -13,6 +14,8 @@ public enum GatewayError: Error, LocalizedError, Equatable, Sendable {
             return "llama-swap offline"
         case .paused:
             return "Inference paused in llama-swap"
+        case .modelPaused:
+            return "Model inference is paused in llama-swap"
         case .timedOut:
             return "Request timed out"
         case .httpStatus(let code, let detail):
@@ -110,6 +113,8 @@ public final class GatewayClient: GatewayProtocol, @unchecked Sendable {
                     }
                     continuation.finish()
                 } catch is CancellationError {
+                    continuation.finish()
+                } catch let urlError as URLError where urlError.code == .cancelled {
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: Self.mapError(error))
@@ -259,6 +264,10 @@ public final class GatewayClient: GatewayProtocol, @unchecked Sendable {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: req)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
         } catch {
             throw Self.mapError(error)
         }
@@ -267,8 +276,13 @@ public final class GatewayClient: GatewayProtocol, @unchecked Sendable {
             throw GatewayError.invalidResponse("Bad server response")
         }
         let bodyPreview = String(decoding: data.prefix(512), as: UTF8.self)
-        if http.statusCode == 503 && bodyPreview.localizedCaseInsensitiveContains("inference is paused") {
-            throw GatewayError.paused
+        if http.statusCode == 503 {
+            if bodyPreview.localizedCaseInsensitiveContains("model inference is paused") {
+                throw GatewayError.modelPaused
+            }
+            if bodyPreview.localizedCaseInsensitiveContains("inference is paused") {
+                throw GatewayError.paused
+            }
         }
         guard 200..<300 ~= http.statusCode else {
             throw GatewayError.httpStatus(http.statusCode, nil)

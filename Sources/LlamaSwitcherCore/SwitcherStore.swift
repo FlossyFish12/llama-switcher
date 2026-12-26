@@ -21,7 +21,7 @@ public final class SwitcherStore {
     public private(set) var performance = PerformanceSnapshot()
     public private(set) var latestActivity: ActivitySample?
     public private(set) var connectionState: ConnectionState = .connecting
-    public private(set) var pendingOperation: String?
+    public private(set) var pendingOperation: PendingOperation?
     public private(set) var errorMessage: String?
     public private(set) var copiedFeedback: String?
     public private(set) var showMenuBarLabel: Bool
@@ -89,6 +89,17 @@ public final class SwitcherStore {
             && models.allSatisfy { !$0.isBusy }
     }
 
+    public func canLoadModel(_ id: String) -> Bool {
+        guard canMutateModels else { return false }
+        if pauseState.models[id] == true { return false }
+        if activeModel?.id == id && activeModel?.state == .ready { return false }
+        return true
+    }
+
+    public var canUnloadModels: Bool {
+        connectionState.isConnected && !loadedModels.isEmpty && pendingOperation == nil
+    }
+
     public var canTogglePause: Bool {
         connectionState.isConnected && pendingOperation == nil
     }
@@ -103,16 +114,26 @@ public final class SwitcherStore {
             break
         }
 
+        if let pending = pendingOperation {
+            switch pending {
+            case .loading(let label): return .loading(label)
+            case .unloading(let label): return .unloading(label)
+            case .unloadingAll: return .unloading("models")
+            case .pausing: return .pausing
+            case .resuming: return .resuming
+            }
+        }
+
         if pauseState.paused {
             return .paused
         }
 
-        if let pending = pendingOperation {
-            return .loading(pending)
-        }
-
         if let starting = models.first(where: { $0.state == .starting }) {
             return .loading(starting.shortBarLabel)
+        }
+
+        if let stopping = models.first(where: { $0.state == .stopping }) {
+            return .unloading(stopping.shortBarLabel)
         }
 
         if let firstInflight = inflight.first {
@@ -178,12 +199,11 @@ public final class SwitcherStore {
     }
 
     public func loadModel(_ id: String) {
-        guard canMutateModels else { return }
-        if activeModel?.id == id && activeModel?.state == .ready { return }
+        guard canLoadModel(id) else { return }
 
         let label = shortLabel(forModelID: id)
         errorMessage = nil
-        pendingOperation = label
+        pendingOperation = .loading(label)
 
         mutationTask?.cancel()
         mutationTask = Task { [weak self] in
@@ -197,16 +217,16 @@ public final class SwitcherStore {
             } catch is CancellationError {
                 return
             } catch {
-                self.handleMutationError(prefix: "Load failed", target: label, error: error)
+                self.handleMutationError(prefix: "Load failed", target: label, targetID: id, error: error)
             }
         }
     }
 
     public func unloadModel(_ id: String) {
-        guard connectionState.isConnected, pendingOperation == nil else { return }
+        guard canUnloadModels else { return }
         let label = shortLabel(forModelID: id)
         errorMessage = nil
-        pendingOperation = label
+        pendingOperation = .unloading(label)
 
         mutationTask?.cancel()
         mutationTask = Task { [weak self] in
@@ -220,13 +240,13 @@ public final class SwitcherStore {
             } catch is CancellationError {
                 return
             } catch {
-                self.handleMutationError(prefix: "Unload failed", target: label, error: error)
+                self.handleMutationError(prefix: "Unload failed", target: label, targetID: id, error: error)
             }
         }
     }
 
     public func unloadActive() {
-        guard connectionState.isConnected, pendingOperation == nil else { return }
+        guard canUnloadModels else { return }
         let loaded = loadedModels
         guard !loaded.isEmpty else { return }
 
@@ -236,7 +256,7 @@ public final class SwitcherStore {
         }
 
         errorMessage = nil
-        pendingOperation = "Unloading"
+        pendingOperation = .unloadingAll
         mutationTask?.cancel()
         mutationTask = Task { [weak self] in
             guard let self else { return }
@@ -249,7 +269,7 @@ public final class SwitcherStore {
             } catch is CancellationError {
                 return
             } catch {
-                self.handleMutationError(prefix: "Unload failed", target: nil, error: error)
+                self.handleMutationError(prefix: "Unload failed", target: nil, targetID: nil, error: error)
             }
         }
     }
@@ -258,7 +278,7 @@ public final class SwitcherStore {
         guard canTogglePause else { return }
         let shouldPause = !pauseState.paused
         errorMessage = nil
-        pendingOperation = shouldPause ? "Pausing" : "Resuming"
+        pendingOperation = shouldPause ? .pausing : .resuming
 
         mutationTask?.cancel()
         mutationTask = Task { [weak self] in
@@ -274,7 +294,7 @@ public final class SwitcherStore {
                 return
             } catch {
                 let verb = shouldPause ? "Pause failed" : "Resume failed"
-                self.handleMutationError(prefix: verb, target: nil, error: error)
+                self.handleMutationError(prefix: verb, target: nil, targetID: nil, error: error)
             }
         }
     }
@@ -432,11 +452,24 @@ public final class SwitcherStore {
         }
     }
 
-    private func handleMutationError(prefix: String, target: String?, error: Error) {
-        if let gatewayError = error as? GatewayError, gatewayError == .paused {
-            pauseState = PauseState(paused: true, models: pauseState.models)
-            errorMessage = gatewayError.localizedDescription
-            return
+    private func handleMutationError(prefix: String, target: String?, targetID: String?, error: Error) {
+        if let gatewayError = error as? GatewayError {
+            switch gatewayError {
+            case .paused:
+                pauseState = PauseState(paused: true, models: pauseState.models)
+                errorMessage = gatewayError.localizedDescription
+                return
+            case .modelPaused:
+                if let targetID {
+                    var updated = pauseState.models
+                    updated[targetID] = true
+                    pauseState = PauseState(paused: pauseState.paused, models: updated)
+                }
+                errorMessage = target.map { "\($0) is paused in llama-swap" } ?? gatewayError.localizedDescription
+                return
+            default:
+                break
+            }
         }
         if let target {
             errorMessage = "\(prefix) · \(target) · \(error.localizedDescription)"

@@ -63,9 +63,10 @@ private struct ModelRowView: View {
     private var isActive: Bool { model.state == .ready }
     private var isStarting: Bool { model.state == .starting }
     private var isStopping: Bool { model.state == .stopping }
+    private var isModelPaused: Bool { store.pauseState.models[model.id] == true }
 
     private var canClickLoad: Bool {
-        store.canMutateModels && !isActive
+        store.canLoadModel(model.id)
     }
 
     var body: some View {
@@ -120,7 +121,15 @@ private struct ModelRowView: View {
                 .padding(.vertical, 3)
                 .background(Color.primary.opacity(0.08), in: Capsule())
                 .buttonStyle(.plain)
-                .disabled(store.pendingOperation != nil)
+                .disabled(!store.canUnloadModels)
+                .opacity(store.canUnloadModels ? 1 : 0.45)
+            } else if isModelPaused {
+                Text("Paused")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.12), in: Capsule())
             } else if isHovered && canClickLoad {
                 Text("Load")
                     .font(.system(size: 10.5, weight: .medium))
@@ -155,7 +164,7 @@ private struct ModelRowView: View {
                 Button("Unload \(model.displayName)") {
                     store.unloadModel(model.id)
                 }
-                .disabled(store.pendingOperation != nil)
+                .disabled(!store.canUnloadModels)
             } else {
                 Button("Load \(model.displayName)") {
                     store.loadModel(model.id)

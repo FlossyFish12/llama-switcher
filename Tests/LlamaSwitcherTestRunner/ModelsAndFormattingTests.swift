@@ -98,6 +98,57 @@ func runModelsAndFormattingTests() async throws {
     try expectEqual(offlinePres.symbolName, "exclamationmark.triangle")
     try expectEqual(offlinePres.tooltip, "llama-swap offline")
 
+    // Final Review Important #2: distinct tooltips for unloading, pausing, resuming
+    let unloadPres = Formatters.menuBarPresentation(status: .unloading("Qwen4"), showModelLabel: true)
+    try expectEqual(unloadPres.tooltip, "Unloading Qwen4…")
+    let pausingPres = Formatters.menuBarPresentation(status: .pausing, showModelLabel: true)
+    try expectEqual(pausingPres.tooltip, "Pausing inference…")
+    let resumingPres = Formatters.menuBarPresentation(status: .resuming, showModelLabel: true)
+    try expectEqual(resumingPres.tooltip, "Resuming inference…")
+
+    // Final Review Important #4: live elapsed seconds advances from timestamp even when elapsedMs == 0
+    let startDate = Date(timeIntervalSince1970: 1_798_270_000)
+    let iso = ISO8601DateFormatter()
+    let reqWithZeroElapsed = InflightRequest(
+        id: "r1",
+        model: "qwen4-35b-a3b",
+        reqPath: "/v1/chat/completions",
+        timestamp: iso.string(from: startDate),
+        elapsedMs: 0
+    )
+    let liveSecs = Formatters.liveElapsedSeconds(
+        for: reqWithZeroElapsed,
+        now: startDate.addingTimeInterval(4.5)
+    )
+    try expect(liveSecs >= 4.4 && liveSecs <= 4.6, "live elapsed advances from timestamp, got \(liveSecs)")
+
+    // Final Review Critical #1: popover dismissal policy for .applicationDefined popover
+    try expectEqual(
+        PopoverTogglePolicy.actionOnStatusButtonLeftClick(isPopoverShown: true),
+        .close,
+        "clicking menu bar icon while popover shown closes it without reopening"
+    )
+    try expectEqual(
+        PopoverTogglePolicy.actionOnStatusButtonLeftClick(isPopoverShown: false),
+        .open,
+        "clicking menu bar icon while popover hidden opens it"
+    )
+    try expectEqual(
+        PopoverTogglePolicy.shouldDismissOnLocalMouseDown(isPopoverShown: true, isInsidePopover: false, isInsideStatusButton: false),
+        true,
+        "clicking outside popover and status button dismisses"
+    )
+    try expectEqual(
+        PopoverTogglePolicy.shouldDismissOnLocalMouseDown(isPopoverShown: true, isInsidePopover: false, isInsideStatusButton: true),
+        false,
+        "clicking status button lets button action toggle cleanly without double-bounce"
+    )
+    try expectEqual(
+        PopoverTogglePolicy.shouldDismissOnLocalMouseDown(isPopoverShown: true, isInsidePopover: true, isInsideStatusButton: false),
+        false,
+        "clicking inside popover stays open"
+    )
+
     // Unknown state decodes safely
     let rawJSON = #"{"id":"m1","name":"Test","state":"weird_new_state","capabilities":{"function_calling":true},"context_length":32768}"#
     let decoded = try JSONDecoder().decode(ModelInfo.self, from: Data(rawJSON.utf8))

@@ -234,14 +234,64 @@ public struct ActivitySample: Equatable, Sendable {
     }
 }
 
+public enum PendingOperation: Equatable, Sendable {
+    case loading(String)
+    case unloading(String)
+    case unloadingAll
+    case pausing
+    case resuming
+
+    public var statusTitle: String {
+        switch self {
+        case .loading(let label): return "Loading \(label)…"
+        case .unloading(let label): return "Unloading \(label)…"
+        case .unloadingAll: return "Unloading models…"
+        case .pausing: return "Pausing inference…"
+        case .resuming: return "Resuming inference…"
+        }
+    }
+
+    public var statusSubtitle: String {
+        switch self {
+        case .loading: return "Starting llama-server…"
+        case .unloading, .unloadingAll: return "Releasing model memory…"
+        case .pausing: return "Unloading & locking local inference…"
+        case .resuming: return "Re-enabling local inference…"
+        }
+    }
+}
+
 public enum MenuBarStatus: Equatable, Sendable {
     case connecting
     case idle
     case loading(String)
+    case unloading(String)
+    case pausing
+    case resuming
     case ready(String)
     case busy(String)
     case paused
     case offline(String)
+}
+
+public enum PopoverTogglePolicy {
+    public enum ToggleAction: Equatable, Sendable {
+        case open
+        case close
+    }
+
+    public static func actionOnStatusButtonLeftClick(isPopoverShown: Bool) -> ToggleAction {
+        isPopoverShown ? .close : .open
+    }
+
+    public static func shouldDismissOnLocalMouseDown(
+        isPopoverShown: Bool,
+        isInsidePopover: Bool,
+        isInsideStatusButton: Bool
+    ) -> Bool {
+        guard isPopoverShown else { return false }
+        return !isInsidePopover && !isInsideStatusButton
+    }
 }
 
 public struct MenuBarPresentation: Equatable, Sendable {
@@ -353,6 +403,27 @@ public enum Formatters {
         return String(format: "%.1f tok/s", tokPerSec)
     }
 
+    public static func liveElapsedSeconds(for request: InflightRequest, now: Date = Date()) -> Double {
+        let reported = max(0, Double(request.elapsedMs) / 1000.0)
+        guard let started = parseISO8601(request.timestamp) else {
+            return reported
+        }
+        let wall = max(0, now.timeIntervalSince(started))
+        return max(reported, wall)
+    }
+
+    private static func parseISO8601(_ value: String) -> Date? {
+        guard !value.isEmpty else { return nil }
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = withFrac.date(from: value) {
+            return date
+        }
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        return standard.date(from: value)
+    }
+
     public static func menuBarPresentation(status: MenuBarStatus, showModelLabel: Bool) -> MenuBarPresentation {
         switch status {
         case .connecting:
@@ -362,6 +433,13 @@ public enum Formatters {
         case .loading(let label):
             let title = showModelLabel ? "\(label)…" : nil
             return MenuBarPresentation(symbolName: "arrow.trianglehead.2.clockwise", shortTitle: title, tooltip: "Loading \(label)…")
+        case .unloading(let label):
+            let title = showModelLabel ? "\(label)…" : nil
+            return MenuBarPresentation(symbolName: "arrow.trianglehead.2.clockwise", shortTitle: title, tooltip: "Unloading \(label)…")
+        case .pausing:
+            return MenuBarPresentation(symbolName: "pause.circle", shortTitle: nil, tooltip: "Pausing inference…")
+        case .resuming:
+            return MenuBarPresentation(symbolName: "arrow.trianglehead.2.clockwise", shortTitle: nil, tooltip: "Resuming inference…")
         case .ready(let label):
             let title = showModelLabel ? label : nil
             return MenuBarPresentation(symbolName: "cpu.fill", shortTitle: title, tooltip: "Ready · \(label)")
