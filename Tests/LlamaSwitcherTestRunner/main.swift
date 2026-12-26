@@ -39,7 +39,8 @@ struct RunnerMain {
     static func main() async {
         let suites: [TestSuite] = [
             TestSuite(name: "ModelsAndFormattingTests", run: runModelsAndFormattingTests),
-            TestSuite(name: "SSEParserTests", run: runSSEParserTests)
+            TestSuite(name: "SSEParserTests", run: runSSEParserTests),
+            TestSuite(name: "GatewayClientTests", run: runGatewayClientTests)
         ]
 
         var passed = 0
