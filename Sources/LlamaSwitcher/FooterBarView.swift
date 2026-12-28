@@ -22,7 +22,10 @@ struct FooterBarView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
-                .background(Color.green.opacity(0.12), in: Capsule())
+                .background(
+                    Color.green.opacity(0.12),
+                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                )
                 .transition(.opacity)
             }
 
@@ -30,7 +33,7 @@ struct FooterBarView: View {
                 if !store.loadedModels.isEmpty {
                     footerAction(
                         icon: "eject",
-                        label: "Unload",
+                        label: store.loadedModels.count > 1 ? "Unload All" : "Unload",
                         disabled: !store.canUnloadModels,
                         action: { store.unloadActive() }
                     )
@@ -49,7 +52,10 @@ struct FooterBarView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(store.showMenuBarLabel ? Color.primary : Color.secondary)
                         .padding(5)
-                        .background(Color.primary.opacity(store.showMenuBarLabel ? 0.08 : 0.0), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(
+                            Color.primary.opacity(store.showMenuBarLabel ? 0.08 : 0.0),
+                            in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        )
                 }
                 .buttonStyle(.plain)
                 .help(store.showMenuBarLabel ? "Hide model name in menu bar" : "Show model name in menu bar")
@@ -82,7 +88,7 @@ struct FooterBarView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 7)
             .padding(.vertical, 4)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(disabled)

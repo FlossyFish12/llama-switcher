@@ -45,9 +45,9 @@ cat > "$BUNDLE/Contents/Info.plist" <<'PLIST'
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.0.1</string>
+	<string>2.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>2.0.1</string>
+	<string>2.1.0</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
@@ -143,4 +143,4 @@ fi
 echo "==> Checking live llama-swap status (read-only)"
 RUNNING_JSON="$(curl -fsS --max-time 3 http://127.0.0.1:8080/running)"
 echo "llama-swap /running: $RUNNING_JSON"
-echo "PASS installed LlamaSwitcher v2.0 (pid $RUNNING_PID)"
+echo "PASS installed LlamaSwitcher v2.1.0 (pid $RUNNING_PID)"

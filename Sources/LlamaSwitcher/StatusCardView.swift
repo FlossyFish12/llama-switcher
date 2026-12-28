@@ -61,17 +61,17 @@ struct StatusCardView: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.5)
                 )
             }
         }
         .padding(12)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
         )
     }
@@ -79,8 +79,8 @@ struct StatusCardView: View {
     @ViewBuilder
     private var stateIndicator: some View {
         ZStack {
-            Circle()
-                .fill(dotColor.opacity(0.18))
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(dotColor.opacity(0.16))
                 .frame(width: 22, height: 22)
             if isAnimatingProgress {
                 ProgressView()
@@ -111,7 +111,8 @@ struct StatusCardView: View {
             if !store.inflight.isEmpty || store.pendingOperation != nil || store.models.contains(where: { $0.isBusy }) {
                 return .orange
             }
-            if store.activeModel?.isLoaded == true { return .green }
+            if store.activeLLMModel?.isLoaded == true { return .green }
+            if store.activeEmbeddingModels.contains(where: \.isLoaded) { return .teal }
             return .secondary
         }
     }
@@ -129,8 +130,11 @@ struct StatusCardView: View {
             if store.pauseState.paused {
                 return "Inference Paused"
             }
-            if let active = store.activeModel {
+            if let active = store.activeLLMModel {
                 return active.displayName
+            }
+            if !store.activeEmbeddingModels.isEmpty {
+                return "Local Models · Idle"
             }
             return "Idle · 0 GB in use"
         }
@@ -149,17 +153,27 @@ struct StatusCardView: View {
             if store.pauseState.paused {
                 return "Local models unloaded & locked"
             }
-            if let active = store.activeModel {
+            let embeddingsReady = store.activeEmbeddingModels.contains(where: \.isLoaded)
+            if let active = store.activeLLMModel {
                 if active.state == .starting { return "Loading into memory…" }
                 if active.state == .stopping { return "Unloading…" }
                 if !store.inflight.isEmpty {
                     let count = store.inflight.count
                     return count == 1 ? "Generating · 1 active request" : "Generating · \(count) active requests"
                 }
+                let embNote = embeddingsReady ? " · Embeddings running" : ""
                 if let rss = store.performance.modelRSSBytes {
-                    return "Ready · \(Formatters.gigabytes(rss)) model RAM"
+                    return "Ready · \(Formatters.gigabytes(rss)) model RAM\(embNote)"
                 }
-                return "Ready · \(active.id)"
+                return "Ready · \(active.id)\(embNote)"
+            }
+            if let emb = store.activeEmbeddingModels.first {
+                if emb.state == .starting { return "Embeddings · Loading \(emb.shortBarLabel)…" }
+                if emb.state == .stopping { return "Embeddings · Unloading \(emb.shortBarLabel)…" }
+                if let rss = store.performance.modelRSSBytes, rss > 0 {
+                    return "Embeddings: \(emb.shortBarLabel) · Running (\(Formatters.gigabytes(rss)))"
+                }
+                return "Embeddings: \(emb.shortBarLabel) · Running"
             }
             let total = store.groupedModels.reduce(0) { $0 + $1.models.count }
             return total == 0 ? "No models configured" : "\(total) models ready on demand"
@@ -182,7 +196,7 @@ struct StatusCardView: View {
             .foregroundStyle(isPaused ? Color.white : Color.primary)
             .background(
                 isPaused ? Color.orange : Color.primary.opacity(0.08),
-                in: Capsule()
+                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
             )
         }
         .buttonStyle(.plain)
@@ -203,7 +217,10 @@ struct StatusCardView: View {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.08), in: Capsule())
+            .background(
+                Color.primary.opacity(0.08),
+                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+            )
         }
         .buttonStyle(.plain)
     }
@@ -234,13 +251,16 @@ private struct InflightRowView: View {
                     .foregroundStyle(.red)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.red.opacity(0.12), in: Capsule())
+                    .background(
+                        Color.red.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    )
                     .buttonStyle(.plain)
                     .help("Cancel in-flight request \(request.id)")
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         }
     }
 

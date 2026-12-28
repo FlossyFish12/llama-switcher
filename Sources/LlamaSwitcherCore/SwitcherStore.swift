@@ -25,11 +25,15 @@ public final class SwitcherStore {
     public private(set) var errorMessage: String?
     public private(set) var copiedFeedback: String?
     public private(set) var showMenuBarLabel: Bool
+    public private(set) var config: LlamaSwapConfig
+    public private(set) var peerStatuses: [String: PeerStatus] = [:]
 
     public var baseURL: URL { gateway.baseURL }
 
     private let gateway: GatewayProtocol
     private let memoryReader: ProcessMemoryReading
+    private let configLoader: ConfigLoading
+    private let peerProber: PeerHealthProbing
     private let defaults: UserDefaults
     private let telemetryInterval: Duration
     private let reconnectBaseDelay: Duration
@@ -40,20 +44,26 @@ public final class SwitcherStore {
     private var mutationTask: Task<Void, Never>?
     private var activityTask: Task<Void, Never>?
     private var copiedTask: Task<Void, Never>?
+    private var peerProbeTask: Task<Void, Never>?
     private var isPopoverVisible = false
 
     public init(
         gateway: GatewayProtocol = GatewayClient(),
         memoryReader: ProcessMemoryReading = DarwinProcessMemoryReader(),
+        configLoader: ConfigLoading = FileLlamaSwapConfigLoader(),
+        peerProber: PeerHealthProbing = PeerHealthClient(),
         defaults: UserDefaults = .standard,
         telemetryInterval: Duration = .seconds(2),
         reconnectBaseDelay: Duration = .milliseconds(250)
     ) {
         self.gateway = gateway
         self.memoryReader = memoryReader
+        self.configLoader = configLoader
+        self.peerProber = peerProber
         self.defaults = defaults
         self.telemetryInterval = telemetryInterval
         self.reconnectBaseDelay = reconnectBaseDelay
+        self.config = configLoader.loadConfig()
 
         if defaults.object(forKey: labelDefaultsKey) == nil {
             self.showMenuBarLabel = true
@@ -62,23 +72,110 @@ public final class SwitcherStore {
         }
     }
 
+    public func groupKind(for model: ModelInfo) -> ModelGroupKind {
+        config.classifyLocalModel(id: model.id, capabilities: model.capabilities)
+    }
+
     public var loadedModels: [ModelInfo] {
-        models.filter { $0.state == .ready || $0.state == .starting || $0.state == .stopping }
+        models.filter { !$0.isPeer && ($0.state == .ready || $0.state == .starting || $0.state == .stopping) }
+    }
+
+    public var activeLLMModel: ModelInfo? {
+        let llms = models.filter { !$0.isPeer && groupKind(for: $0) == .llm }
+        return llms.first(where: { $0.state == .ready })
+            ?? llms.first(where: { $0.state == .starting || $0.state == .stopping })
+    }
+
+    public var activeEmbeddingModels: [ModelInfo] {
+        models.filter {
+            !$0.isPeer
+                && groupKind(for: $0) == .embeddings
+                && ($0.state == .ready || $0.state == .starting || $0.state == .stopping)
+        }
     }
 
     public var activeModel: ModelInfo? {
-        models.first(where: { $0.state == .ready })
-            ?? models.first(where: { $0.state == .starting || $0.state == .stopping })
+        activeLLMModel
     }
 
     public var groupedModels: [(section: ModelSection, models: [ModelInfo])] {
         let visible = models.filter { !$0.unlisted || $0.isLoaded || $0.isBusy }
-        return ModelSection.allCases.compactMap { section in
-            let sectionModels = visible
-                .filter { $0.section == section }
+        guard !visible.isEmpty else { return [] }
+
+        var result: [(section: ModelSection, models: [ModelInfo])] = []
+
+        let localLLMs = visible
+            .filter { !$0.isPeer && groupKind(for: $0) == .llm }
+            .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        if !localLLMs.isEmpty {
+            result.append((section: .localModels, models: localLLMs))
+        }
+
+        let embeddings = visible
+            .filter { !$0.isPeer && groupKind(for: $0) == .embeddings }
+            .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        if !embeddings.isEmpty {
+            result.append((section: .embeddings, models: embeddings))
+        }
+
+        var orderedPeerIDs: [String] = []
+        for pid in config.peerOrder where !orderedPeerIDs.contains(pid) {
+            orderedPeerIDs.append(pid)
+        }
+        let discoveredPeerIDs = Set(visible.filter(\.isPeer).map(\.peerID)).sorted()
+        for pid in discoveredPeerIDs where !orderedPeerIDs.contains(pid) {
+            orderedPeerIDs.append(pid)
+        }
+
+        for pid in orderedPeerIDs {
+            let peerModels = visible
+                .filter { $0.isPeer && $0.peerID == pid }
                 .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
-            guard !sectionModels.isEmpty else { return nil }
-            return (section: section, models: sectionModels)
+            if !peerModels.isEmpty || config.peers[pid] != nil {
+                result.append((section: .peer(pid), models: peerModels))
+            }
+        }
+
+        return result
+    }
+
+    public func peerStatus(for peerID: String) -> PeerStatus? {
+        peerStatuses[peerID]
+    }
+
+    public func isPeerModelRunning(_ model: ModelInfo) -> Bool {
+        guard model.isPeer, let status = peerStatuses[model.peerID] else { return false }
+        let running = status.runningModelIDs
+        return running.contains(model.remoteModelID) || running.contains(model.id)
+    }
+
+    public func sectionHeaderBadge(for section: ModelSection, models sectionModels: [ModelInfo]) -> SectionHeaderBadge? {
+        switch section {
+        case .localModels, .embeddings:
+            let hasReady = sectionModels.contains(where: { $0.state == .ready })
+            return SectionHeaderBadge(text: hasReady ? "Running" : "Idle", tone: hasReady ? .active : .neutral)
+        case .peer(let peerID):
+            guard let status = peerStatuses[peerID] else { return nil }
+            switch status {
+            case .offline:
+                return SectionHeaderBadge(text: status.badgeText, tone: .offline)
+            case .online(let runningModels):
+                return SectionHeaderBadge(
+                    text: status.badgeText,
+                    tone: runningModels.isEmpty ? .onlineIdle : .active
+                )
+            }
+        }
+    }
+
+    public func applyRunningEntries(_ entries: [RunningModelEntry]) {
+        models = ModelInfo.reconcileRunning(entries, into: models)
+    }
+
+    public func reloadConfig() {
+        let latest = configLoader.loadConfig()
+        if latest != config {
+            config = latest
         }
     }
 
@@ -91,9 +188,10 @@ public final class SwitcherStore {
 
     public func canLoadModel(_ id: String) -> Bool {
         guard canMutateModels else { return false }
-        if let model = models.first(where: { $0.id == id }), model.isPeer { return false }
+        guard let model = models.first(where: { $0.id == id }) else { return true }
+        if model.isPeer { return false }
         if pauseState.models[id] == true { return false }
-        if activeModel?.id == id && activeModel?.state == .ready { return false }
+        if model.state == .ready { return false }
         return true
     }
 
@@ -129,28 +227,54 @@ public final class SwitcherStore {
             return .paused
         }
 
-        if let starting = models.first(where: { $0.state == .starting }) {
-            return .loading(starting.shortBarLabel)
+        let llms = models.filter { !$0.isPeer && groupKind(for: $0) == .llm }
+        let embeddings = models.filter { !$0.isPeer && groupKind(for: $0) == .embeddings }
+
+        if let startingLLM = llms.first(where: { $0.state == .starting }) {
+            return .loading(startingLLM.shortBarLabel)
         }
 
-        if let stopping = models.first(where: { $0.state == .stopping }) {
-            return .unloading(stopping.shortBarLabel)
+        if let stoppingLLM = llms.first(where: { $0.state == .stopping }) {
+            return .unloading(stoppingLLM.shortBarLabel)
+        }
+
+        if let llmInflight = inflight.first(where: { req in
+            guard let model = models.first(where: { $0.id == req.model }) else { return true }
+            return model.isPeer || groupKind(for: model) == .llm
+        }) {
+            return .busy(shortLabel(forModelID: llmInflight.model))
+        }
+
+        if let readyLLM = llms.first(where: { $0.state == .ready }) {
+            return .ready(readyLLM.shortBarLabel)
+        }
+
+        if let startingEmb = embeddings.first(where: { $0.state == .starting }) {
+            return .loading(startingEmb.shortBarLabel)
+        }
+
+        if let stoppingEmb = embeddings.first(where: { $0.state == .stopping }) {
+            return .unloading(stoppingEmb.shortBarLabel)
+        }
+
+        if let readyEmb = embeddings.first(where: { $0.state == .ready }) {
+            return .embeddingsOnly(readyEmb.shortBarLabel)
         }
 
         if let firstInflight = inflight.first {
-            let label = shortLabel(forModelID: firstInflight.model)
-            return .busy(label)
-        }
-
-        if let ready = models.first(where: { $0.state == .ready }) {
-            return .ready(ready.shortBarLabel)
+            return .busy(shortLabel(forModelID: firstInflight.model))
         }
 
         return .idle
     }
 
     public var menuBarPresentation: MenuBarPresentation {
-        Formatters.menuBarPresentation(status: menuBarStatus, showModelLabel: showMenuBarLabel)
+        let embLabel = activeEmbeddingModels.first(where: { $0.state == .ready })?.shortBarLabel
+        return Formatters.menuBarPresentation(
+            status: menuBarStatus,
+            showModelLabel: showMenuBarLabel,
+            embeddingsLabel: embLabel
+        )
     }
 
     public func shortLabel(forModelID id: String) -> String {
@@ -162,6 +286,8 @@ public final class SwitcherStore {
 
     public func start() {
         guard sseTask == nil else { return }
+        reloadConfig()
+        schedulePeerRefresh()
         startSSELoop()
     }
 
@@ -176,6 +302,8 @@ public final class SwitcherStore {
         activityTask = nil
         copiedTask?.cancel()
         copiedTask = nil
+        peerProbeTask?.cancel()
+        peerProbeTask = nil
     }
 
     public func setPopoverVisible(_ visible: Bool) {
@@ -184,9 +312,12 @@ public final class SwitcherStore {
         telemetryTask = nil
 
         guard visible else { return }
+        reloadConfig()
         telemetryTask = Task { [weak self] in
             guard let self else { return }
-            await self.refreshTelemetry(includeActivity: true)
+            async let telem: Void = self.refreshTelemetry(includeActivity: true)
+            async let peers: Void = self.refreshPeers()
+            _ = await (telem, peers)
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(for: self.telemetryInterval)
@@ -194,8 +325,47 @@ public final class SwitcherStore {
                     return
                 }
                 guard !Task.isCancelled, self.isPopoverVisible else { return }
-                await self.refreshTelemetry(includeActivity: false)
+                async let loopTelem: Void = self.refreshTelemetry(includeActivity: false)
+                async let loopPeers: Void = self.refreshPeers()
+                _ = await (loopTelem, loopPeers)
             }
+        }
+    }
+
+    public func refreshPeers() async {
+        reloadConfig()
+        let peers = config.peerOrder.compactMap { config.peers[$0] }
+        guard !peers.isEmpty else {
+            if !peerStatuses.isEmpty {
+                peerStatuses = [:]
+            }
+            return
+        }
+        let prober = peerProber
+        let results = await withTaskGroup(
+            of: (String, PeerStatus).self,
+            returning: [String: PeerStatus].self
+        ) { group in
+            for peer in peers {
+                group.addTask {
+                    let status = await prober.probePeer(peer)
+                    return (peer.id, status)
+                }
+            }
+            var collected: [String: PeerStatus] = [:]
+            for await (id, status) in group {
+                collected[id] = status
+            }
+            return collected
+        }
+        guard !Task.isCancelled else { return }
+        peerStatuses = results
+    }
+
+    private func schedulePeerRefresh() {
+        peerProbeTask?.cancel()
+        peerProbeTask = Task { [weak self] in
+            await self?.refreshPeers()
         }
     }
 
@@ -317,6 +487,8 @@ public final class SwitcherStore {
     public func retryConnection() {
         errorMessage = nil
         connectionState = .connecting
+        reloadConfig()
+        schedulePeerRefresh()
         sseTask?.cancel()
         sseTask = nil
         startSSELoop()
@@ -360,7 +532,9 @@ public final class SwitcherStore {
                             receivedAnyEvent = true
                             backoff = self.reconnectBaseDelay
                             self.connectionState = .connected
+                            self.reloadConfig()
                             self.scheduleActivityRefresh()
+                            self.schedulePeerRefresh()
                             if self.isPopoverVisible {
                                 Task { [weak self] in
                                     await self?.refreshTelemetry(includeActivity: false)

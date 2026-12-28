@@ -145,9 +145,41 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
         pauseItem.target = self
         pauseItem.isEnabled = store.canTogglePause
 
-        let unloadItem = menu.addItem(withTitle: "Unload Active Model", action: #selector(menuUnloadActive), keyEquivalent: "")
-        unloadItem.target = self
-        unloadItem.isEnabled = store.canUnloadModels
+        if let llm = store.activeLLMModel {
+            let unloadLLM = menu.addItem(
+                withTitle: "Unload \(llm.shortBarLabel)",
+                action: #selector(menuUnloadActiveLLM),
+                keyEquivalent: ""
+            )
+            unloadLLM.target = self
+            unloadLLM.isEnabled = store.canUnloadModels
+
+            if !store.activeEmbeddingModels.isEmpty {
+                let unloadAll = menu.addItem(
+                    withTitle: "Unload All Local Models",
+                    action: #selector(menuUnloadActive),
+                    keyEquivalent: ""
+                )
+                unloadAll.target = self
+                unloadAll.isEnabled = store.canUnloadModels
+            }
+        } else if !store.activeEmbeddingModels.isEmpty {
+            let unloadEmb = menu.addItem(
+                withTitle: "Unload Embeddings",
+                action: #selector(menuUnloadActive),
+                keyEquivalent: ""
+            )
+            unloadEmb.target = self
+            unloadEmb.isEnabled = store.canUnloadModels
+        } else {
+            let unloadItem = menu.addItem(
+                withTitle: "Unload Active Model",
+                action: #selector(menuUnloadActive),
+                keyEquivalent: ""
+            )
+            unloadItem.target = self
+            unloadItem.isEnabled = false
+        }
 
         menu.addItem(.separator())
 
@@ -279,6 +311,11 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
     }
 
     @objc private func menuTogglePause() { store.togglePause() }
+    @objc private func menuUnloadActiveLLM() {
+        if let llm = store.activeLLMModel {
+            store.unloadModel(llm.id)
+        }
+    }
     @objc private func menuUnloadActive() { store.unloadActive() }
     @objc private func menuToggleBarLabel() { store.toggleMenuBarLabel() }
     @objc private func menuOpenWebUI() { openWebUI() }

@@ -204,6 +204,7 @@ func runSwitcherStoreTests() async throws {
     let store = SwitcherStore(
         gateway: client,
         memoryReader: StubMemoryReader(bytes: 12_884_901_888),
+        configLoader: StaticConfigLoader(.empty),
         defaults: defaults,
         telemetryInterval: .milliseconds(80),
         reconnectBaseDelay: .milliseconds(60)
@@ -215,7 +216,11 @@ func runSwitcherStoreTests() async throws {
     try await waitUntil("initial connected state") {
         store.connectionState == .connected && !store.models.isEmpty
     }
-    try expectEqual(store.groupedModels.map(\.section), [.chat, .vision, .embeddings, .peer], "four sections including remote peers")
+    try expectEqual(
+        store.groupedModels.map(\.section),
+        [.localModels, .embeddings, .peer("m1-air")],
+        "Local Models, Embeddings, and Peer: m1-air sections"
+    )
     let visibleIDs = store.groupedModels.flatMap(\.models).map(\.id)
     try expect(!visibleIDs.contains("hidden-model"), "unlisted model filtered out")
     try expect(visibleIDs.contains("m1-air/lfm3-vl-2b"), "remote peer included in groupedModels")

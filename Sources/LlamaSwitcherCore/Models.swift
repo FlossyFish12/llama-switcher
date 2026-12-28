@@ -1,10 +1,24 @@
 import Foundation
 
-public enum ModelSection: String, CaseIterable, Sendable {
-    case chat = "Chat"
-    case vision = "Chat with vision"
-    case embeddings = "Embeddings"
-    case peer = "Remote peers"
+public enum LlamaSwitcherVersion {
+    public static let current = "2.1.0"
+}
+
+public enum ModelSection: Equatable, Hashable, Sendable {
+    case localModels
+    case embeddings
+    case peer(String)
+
+    public var title: String {
+        switch self {
+        case .localModels:
+            return "Local Models"
+        case .embeddings:
+            return "Embeddings"
+        case .peer(let peerID):
+            return peerID.isEmpty ? "Remote Peers" : "Peer: \(peerID)"
+        }
+    }
 }
 
 public enum ModelRunState: String, Codable, Equatable, Sendable {
@@ -102,6 +116,15 @@ public struct ModelInfo: Identifiable, Codable, Equatable, Sendable {
         !peerID.isEmpty
     }
 
+    public var remoteModelID: String {
+        guard isPeer else { return id }
+        let prefix = "\(peerID)/"
+        if id.hasPrefix(prefix) {
+            return String(id.dropFirst(prefix.count))
+        }
+        return id
+    }
+
     public var displayName: String {
         if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return name
@@ -113,11 +136,69 @@ public struct ModelInfo: Identifiable, Codable, Equatable, Sendable {
         Formatters.shortBarLabel(name: name, id: id, aliases: aliases)
     }
 
+    public func section(using config: LlamaSwapConfig) -> ModelSection {
+        if isPeer { return .peer(peerID) }
+        switch config.classifyLocalModel(id: id, capabilities: capabilities) {
+        case .embeddings: return .embeddings
+        case .llm: return .localModels
+        }
+    }
+
     public var section: ModelSection {
-        if isPeer { return .peer }
-        if capabilities?.embeddings == true { return .embeddings }
-        if capabilities?.vision == true { return .vision }
-        return .chat
+        section(using: .empty)
+    }
+
+    public func withState(_ newState: ModelRunState) -> ModelInfo {
+        ModelInfo(
+            id: id,
+            name: name,
+            description: description,
+            state: newState,
+            unlisted: unlisted,
+            peerID: peerID,
+            aliases: aliases,
+            capabilities: capabilities,
+            contextLength: contextLength
+        )
+    }
+
+    public static func reconcileRunning(
+        _ entries: [RunningModelEntry],
+        into models: [ModelInfo]
+    ) -> [ModelInfo] {
+        var byID: [String: RunningModelEntry] = [:]
+        for entry in entries where byID[entry.model] == nil {
+            byID[entry.model] = entry
+        }
+
+        var updated: [ModelInfo] = []
+        updated.reserveCapacity(max(models.count, entries.count))
+        var seenIDs: Set<String> = []
+
+        for model in models {
+            seenIDs.insert(model.id)
+            if model.isPeer {
+                updated.append(model)
+            } else if let running = byID[model.id] {
+                updated.append(model.withState(running.state))
+            } else {
+                updated.append(model.withState(.stopped))
+            }
+        }
+
+        for entry in entries where !seenIDs.contains(entry.model) {
+            seenIDs.insert(entry.model)
+            updated.append(
+                ModelInfo(
+                    id: entry.model,
+                    name: entry.name,
+                    description: entry.description,
+                    state: entry.state
+                )
+            )
+        }
+
+        return updated
     }
 
     public var contextBadge: String? {
@@ -273,9 +354,136 @@ public enum PendingOperation: Equatable, Sendable {
     }
 }
 
+public struct RunningModelEntry: Codable, Equatable, Sendable {
+    public let model: String
+    public let state: ModelRunState
+    public let name: String?
+    public let description: String?
+    public let ttl: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case model
+        case id
+        case state
+        case name
+        case description
+        case ttl
+    }
+
+    public init(
+        model: String,
+        state: ModelRunState = .ready,
+        name: String? = nil,
+        description: String? = nil,
+        ttl: Int? = nil
+    ) {
+        self.model = model
+        self.state = state
+        self.name = name
+        self.description = description
+        self.ttl = ttl
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let m = try container.decodeIfPresent(String.self, forKey: .model) {
+            model = m
+        } else {
+            model = try container.decode(String.self, forKey: .id)
+        }
+        if let rawState = try container.decodeIfPresent(String.self, forKey: .state),
+           !rawState.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            state = ModelRunState(rawValue: rawState.lowercased()) ?? .unknown
+        } else {
+            state = .ready
+        }
+        name = try container.decodeIfPresent(String.self, forKey: .name)
+        description = try container.decodeIfPresent(String.self, forKey: .description)
+        ttl = try container.decodeIfPresent(Int.self, forKey: .ttl)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(model, forKey: .model)
+        try container.encode(state.rawValue, forKey: .state)
+        try container.encodeIfPresent(name, forKey: .name)
+        try container.encodeIfPresent(description, forKey: .description)
+        try container.encodeIfPresent(ttl, forKey: .ttl)
+    }
+}
+
+public struct RunningResponse: Codable, Equatable, Sendable {
+    public let running: [RunningModelEntry]
+
+    public init(running: [RunningModelEntry] = []) {
+        self.running = running
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case running
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        running = try container.decodeIfPresent([RunningModelEntry].self, forKey: .running) ?? []
+    }
+}
+
+public enum PeerStatus: Equatable, Sendable {
+    case online(runningModels: [String])
+    case offline
+
+    public var isOnline: Bool {
+        if case .online = self { return true }
+        return false
+    }
+
+    public var runningModelIDs: Set<String> {
+        switch self {
+        case .online(let models):
+            return Set(models)
+        case .offline:
+            return []
+        }
+    }
+
+    public var badgeText: String {
+        switch self {
+        case .offline:
+            return "Offline"
+        case .online(let runningModels):
+            if runningModels.isEmpty {
+                return "Online · Idle"
+            } else if runningModels.count == 1 {
+                return "Online · \(runningModels[0])"
+            } else {
+                return "Online · \(runningModels.count) running"
+            }
+        }
+    }
+}
+
+public enum StatusBadgeTone: Equatable, Sendable {
+    case neutral
+    case active
+    case onlineIdle
+    case offline
+}
+
+public struct SectionHeaderBadge: Equatable, Sendable {
+    public let text: String
+    public let tone: StatusBadgeTone
+
+    public init(text: String, tone: StatusBadgeTone) {
+        self.text = text
+        self.tone = tone
+    }
+}
+
 public enum MenuBarStatus: Equatable, Sendable {
     case connecting
     case idle
+    case embeddingsOnly(String)
     case loading(String)
     case unloading(String)
     case pausing
@@ -350,10 +558,10 @@ public enum Formatters {
     }
 
     private static func isParamSizeToken(_ token: String) -> Bool {
-        // Matches forms like "35b", "35b-a3b", "4b", "12b", "0.5b", "3-bit"
+        // Matches forms like "35b", "35b-a3b", "4b", "12b", "0.5b", "270m", "3-bit"
         if token.hasSuffix("-bit") { return true }
         let base = token.split(separator: "-").first.map(String.init) ?? token
-        guard base.count >= 2, base.last == "b" else { return false }
+        guard base.count >= 2, base.last == "b" || base.last == "m" else { return false }
         let numeric = base.dropLast()
         return !numeric.isEmpty && numeric.allSatisfy { $0.isNumber || $0 == "." }
     }
@@ -436,12 +644,24 @@ public enum Formatters {
         return standard.date(from: value)
     }
 
-    public static func menuBarPresentation(status: MenuBarStatus, showModelLabel: Bool) -> MenuBarPresentation {
+    public static func menuBarPresentation(
+        status: MenuBarStatus,
+        showModelLabel: Bool,
+        embeddingsLabel: String? = nil
+    ) -> MenuBarPresentation {
+        let embSuffix = embeddingsLabel.map { " · Embeddings: \($0) running" } ?? ""
         switch status {
         case .connecting:
             return MenuBarPresentation(symbolName: "cpu", shortTitle: nil, tooltip: "Connecting to llama-swap…")
         case .idle:
             return MenuBarPresentation(symbolName: "cpu", shortTitle: nil, tooltip: "Idle · No model loaded")
+        case .embeddingsOnly(let label):
+            let title = showModelLabel ? "+emb" : nil
+            return MenuBarPresentation(
+                symbolName: "cpu",
+                shortTitle: title,
+                tooltip: "Idle · Embeddings: \(label) running"
+            )
         case .loading(let label):
             let title = showModelLabel ? "\(label)…" : nil
             return MenuBarPresentation(symbolName: "arrow.trianglehead.2.clockwise", shortTitle: title, tooltip: "Loading \(label)…")
@@ -454,10 +674,10 @@ public enum Formatters {
             return MenuBarPresentation(symbolName: "arrow.trianglehead.2.clockwise", shortTitle: nil, tooltip: "Resuming inference…")
         case .ready(let label):
             let title = showModelLabel ? label : nil
-            return MenuBarPresentation(symbolName: "cpu.fill", shortTitle: title, tooltip: "Ready · \(label)")
+            return MenuBarPresentation(symbolName: "cpu.fill", shortTitle: title, tooltip: "Ready · \(label)\(embSuffix)")
         case .busy(let label):
             let title = showModelLabel ? label : nil
-            return MenuBarPresentation(symbolName: "bolt.horizontal.circle.fill", shortTitle: title, tooltip: "Generating · \(label)")
+            return MenuBarPresentation(symbolName: "bolt.horizontal.circle.fill", shortTitle: title, tooltip: "Generating · \(label)\(embSuffix)")
         case .paused:
             return MenuBarPresentation(symbolName: "pause.circle", shortTitle: nil, tooltip: "Inference paused")
         case .offline(let reason):

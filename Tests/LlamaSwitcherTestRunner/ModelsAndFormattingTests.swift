@@ -25,7 +25,8 @@ func runModelsAndFormattingTests() async throws {
         capabilities: ModelCapabilities(vision: true, functionCalling: true, embeddings: false),
         contextLength: 65536
     )
-    try expectEqual(visionModel.section, .vision, "vision section")
+    try expectEqual(visionModel.section, .localModels, "vision LLM belongs to Local Models section")
+    try expectEqual(visionModel.section.title, "Local Models")
     try expectEqual(visionModel.capabilityBadges, ["Vision", "Tools", "64K"], "vision+tools+64K badges")
     try expect(visionModel.isLoaded, "ready model isLoaded")
     try expect(!visionModel.isBusy, "ready model not busy")
@@ -40,7 +41,7 @@ func runModelsAndFormattingTests() async throws {
         capabilities: ModelCapabilities(vision: false, functionCalling: true, embeddings: false),
         contextLength: nil
     )
-    try expectEqual(chatModel.section, .chat, "chat section")
+    try expectEqual(chatModel.section, .localModels, "chat LLM belongs to Local Models section")
     try expectEqual(chatModel.contextBadge, "64K", "context fallback from description")
     try expect(chatModel.isBusy, "starting model isBusy")
 
@@ -51,6 +52,7 @@ func runModelsAndFormattingTests() async throws {
     try expectEqual(Formatters.shortBarLabel(name: "Qwen3.5 4B", id: "qwen35-4b", aliases: ["fast"]), "Qwen3.5 4B")
     try expectEqual(Formatters.shortBarLabel(name: "Gemma 4 12B QAT", id: "gemma4-12b", aliases: []), "Gemma 4")
     try expectEqual(Formatters.shortBarLabel(name: "Nomic Embed Text v1.5", id: "nomic-embed-text", aliases: []), "Nomic")
+    try expectEqual(Formatters.shortBarLabel(name: "EmbeddingGemma 2 270M Q8_0", id: "embeddinggemma-2", aliases: []), "EmbeddingGemma")
     try expectEqual(Formatters.shortBarLabel(name: nil, id: "very-long-custom-model-identifier", aliases: []), "very-long-cust")
     try expect(Formatters.shortBarLabel(name: nil, id: "very-long-custom-model-identifier", aliases: []).count <= 14)
 
@@ -159,11 +161,14 @@ func runModelsAndFormattingTests() async throws {
     try expectEqual(decoded.contextLength, 32768)
     try expectEqual(decoded.isPeer, false, "local model isPeer == false")
 
-    // Remote peer model decoding & grouping (v2.0.1)
+    // Remote peer model decoding & grouping (v2.0.1 / v2.1.0)
     let peerJSON = #"{"id":"m1-air/lfm3-vl-2b","name":"LFM3-VL 2B","state":"","peerID":"m1-air","capabilities":{"vision":true},"context_length":16384}"#
     let peerModel = try JSONDecoder().decode(ModelInfo.self, from: Data(peerJSON.utf8))
     try expectEqual(peerModel.peerID, "m1-air")
+    try expectEqual(peerModel.remoteModelID, "lfm3-vl-2b")
     try expectEqual(peerModel.isPeer, true, "remote peer detected")
-    try expectEqual(peerModel.section, .peer, "peer models group into .peer section")
-    try expectEqual(peerModel.capabilityBadges, ["m1-air", "Vision", "16K"], "peer badge leads capability pills")
+    try expectEqual(peerModel.section, .peer("m1-air"), "peer models group into per-peer section")
+    try expectEqual(peerModel.section.title, "Peer: m1-air")
+    try expectEqual(peerModel.capabilityBadges, ["m1-air", "Vision", "16K"], "peer badge leads capability badges")
+    try expectEqual(LlamaSwitcherVersion.current, "2.1.0")
 }

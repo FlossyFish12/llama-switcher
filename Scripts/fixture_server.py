@@ -34,6 +34,16 @@ DEFAULT_MODELS = [
         "context_length": 65536,
     },
     {
+        "id": "embeddinggemma-2",
+        "name": "EmbeddingGemma 2 270M Q8_0",
+        "description": "Google EmbeddingGemma 2 Q8_0 local 768d Matryoshka embeddings; 16384-token 8-slot context.",
+        "state": "stopped",
+        "unlisted": False,
+        "peerID": "",
+        "capabilities": {"embeddings": True},
+        "context_length": 2048,
+    },
+    {
         "id": "nomic-embed-text",
         "name": "Nomic Embed Text v1.5",
         "description": "",
@@ -121,8 +131,11 @@ class State:
         self.perf_enabled = True
         self.load_delay_sec = 0.0
         self.perf_calls = 0
+        self.running_calls = 0
         self.sse_connections = 0
         self.active_sse = 0
+        self.required_bearer_token = ""
+        self.custom_running = None
         self.subscribers = []
 
     def _frame(self, event_type, obj):
@@ -149,6 +162,9 @@ class State:
             self.perf_enabled = True
             self.load_delay_sec = 0.0
             self.perf_calls = 0
+            self.running_calls = 0
+            self.required_bearer_token = ""
+            self.custom_running = None
             self.activities = [
                 {
                     "id": 26,
@@ -203,6 +219,44 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "restarting"}, status=503)
                 return
             self._serve_sse()
+            return
+
+        if path == "/running":
+            with STATE.lock:
+                STATE.running_calls += 1
+                required_token = STATE.required_bearer_token
+                custom_running = STATE.custom_running
+                models_snapshot = [dict(m) for m in STATE.models]
+            if required_token:
+                auth_header = self.headers.get("Authorization", "")
+                if auth_header != f"Bearer {required_token}":
+                    self._send_json(
+                        {
+                            "src": "llama-swap",
+                            "error": {
+                                "message": "forbidden: operator not granted",
+                                "type": "authentication_error",
+                                "code": "forbidden",
+                            },
+                        },
+                        status=403,
+                    )
+                    return
+            if custom_running is not None:
+                self._send_json({"running": custom_running})
+                return
+            running_entries = [
+                {
+                    "model": m["id"],
+                    "state": m["state"],
+                    "name": m.get("name", ""),
+                    "description": m.get("description", ""),
+                }
+                for m in models_snapshot
+                if not m.get("peerID")
+                and m.get("state") in ("ready", "starting", "stopping")
+            ]
+            self._send_json({"running": running_entries})
             return
 
         if path == "/api/performance":
@@ -292,16 +346,22 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"status": "loading"}, status=200)
                 return
             with STATE.lock:
-                found = False
+                target = next((m for m in STATE.models if m["id"] == model_id), None)
+                if target is None:
+                    self._send_json({"error": "unknown model"}, status=404)
+                    return
+                target_is_embed = bool(
+                    (target.get("capabilities") or {}).get("embeddings")
+                )
                 for m in STATE.models:
                     if m["id"] == model_id:
                         m["state"] = "ready"
-                        found = True
-                    else:
-                        m["state"] = "stopped"
-                if not found:
-                    self._send_json({"error": "unknown model"}, status=404)
-                    return
+                    elif not target_is_embed and not m.get("peerID"):
+                        m_is_embed = bool(
+                            (m.get("capabilities") or {}).get("embeddings")
+                        )
+                        if not m_is_embed:
+                            m["state"] = "stopped"
                 STATE.broadcast_locked("modelStatus", STATE.models)
             self._send_json({"status": "ok"})
             return
@@ -311,6 +371,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(
                     {
                         "perf_calls": STATE.perf_calls,
+                        "running_calls": STATE.running_calls,
                         "sse_connections": STATE.sse_connections,
                         "active_sse": STATE.active_sse,
                     }
@@ -453,6 +514,23 @@ class Handler(BaseHTTPRequestHandler):
                     {"paused": STATE.paused, "models": STATE.paused_models},
                 )
             self._send_json({"models": STATE.paused_models})
+            return
+
+        if path == "/__test/require_auth":
+            body = self._read_json()
+            with STATE.lock:
+                STATE.required_bearer_token = str(body.get("token", ""))
+            self._send_json({"required": bool(STATE.required_bearer_token)})
+            return
+
+        if path == "/__test/set_running":
+            body = self._read_json()
+            with STATE.lock:
+                if body.get("clear"):
+                    STATE.custom_running = None
+                else:
+                    STATE.custom_running = list(body.get("running", []))
+            self._send_json({"ok": True})
             return
 
         if path == "/__test/reset":

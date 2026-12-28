@@ -32,6 +32,7 @@ public enum GatewayError: Error, LocalizedError, Equatable, Sendable {
 public protocol GatewayProtocol: Sendable {
     var baseURL: URL { get }
     func eventStream() -> AsyncThrowingStream<GatewayEvent, Error>
+    func fetchRunning() async throws -> [RunningModelEntry]
     func fetchPerformance() async throws -> PerformanceSnapshot
     func fetchLatestActivity() async throws -> ActivitySample?
     func loadModel(_ id: String) async throws
@@ -76,7 +77,7 @@ public final class GatewayClient: GatewayProtocol, @unchecked Sendable {
                 do {
                     var req = URLRequest(url: baseURL.appending(path: "api/events"))
                     req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                    req.setValue("LlamaSwitcher/2.0", forHTTPHeaderField: "User-Agent")
+                    req.setValue("LlamaSwitcher/\(LlamaSwitcherVersion.current)", forHTTPHeaderField: "User-Agent")
                     req.cachePolicy = .reloadIgnoringLocalCacheData
 
                     let (bytes, response) = try await streamSession.bytes(for: req)
@@ -124,6 +125,16 @@ public final class GatewayClient: GatewayProtocol, @unchecked Sendable {
             continuation.onTermination = { _ in
                 task.cancel()
             }
+        }
+    }
+
+    public func fetchRunning() async throws -> [RunningModelEntry] {
+        let data = try await sendRequest(path: "running", method: "GET", timeout: 5)
+        do {
+            let decoded = try JSONDecoder().decode(RunningResponse.self, from: data)
+            return decoded.running
+        } catch {
+            throw GatewayError.invalidResponse("Unexpected running payload")
         }
     }
 
@@ -258,7 +269,7 @@ public final class GatewayClient: GatewayProtocol, @unchecked Sendable {
     private func sendRequest(url: URL, method: String, timeout: TimeInterval) async throws -> Data {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = method
-        req.setValue("LlamaSwitcher/2.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("LlamaSwitcher/\(LlamaSwitcherVersion.current)", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -305,5 +316,65 @@ public final class GatewayClient: GatewayProtocol, @unchecked Sendable {
             }
         }
         return .invalidResponse(error.localizedDescription)
+    }
+}
+
+public protocol PeerHealthProbing: Sendable {
+    func probePeer(_ peer: PeerConfig) async -> PeerStatus
+}
+
+public final class PeerHealthClient: PeerHealthProbing, @unchecked Sendable {
+    private let session: URLSession
+    private let timeout: TimeInterval
+
+    public init(timeout: TimeInterval = 2.0, session: URLSession? = nil) {
+        self.timeout = timeout
+        if let session {
+            self.session = session
+        } else {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = timeout
+            cfg.timeoutIntervalForResource = timeout + 0.5
+            cfg.waitsForConnectivity = false
+            self.session = URLSession(configuration: cfg)
+        }
+    }
+
+    public static func makeRunningRequest(peer: PeerConfig, timeout: TimeInterval = 2.0) -> URLRequest {
+        let url = peer.proxyURL.appending(path: "running")
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("LlamaSwitcher/\(LlamaSwitcherVersion.current)", forHTTPHeaderField: "User-Agent")
+        if let apiKey = peer.apiKey, !apiKey.isEmpty {
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        return req
+    }
+
+    public static func decodePeerStatus(data: Data, statusCode: Int) -> PeerStatus {
+        guard 200..<300 ~= statusCode else {
+            return .offline
+        }
+        guard let decoded = try? JSONDecoder().decode(RunningResponse.self, from: data) else {
+            return .offline
+        }
+        let activeModels = decoded.running
+            .filter { $0.state == .ready || $0.state == .starting || $0.state == .stopping }
+            .map(\.model)
+        return .online(runningModels: activeModels)
+    }
+
+    public func probePeer(_ peer: PeerConfig) async -> PeerStatus {
+        let req = Self.makeRunningRequest(peer: peer, timeout: timeout)
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                return .offline
+            }
+            return Self.decodePeerStatus(data: data, statusCode: http.statusCode)
+        } catch {
+            return .offline
+        }
     }
 }
